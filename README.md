@@ -30,7 +30,70 @@ python -X utf8 -c "import ssl,sys,os,runpy; site=os.path.abspath('.venv/Lib/site
 
 这是本机环境的启动替代方式；Linux 部署使用正常虚拟环境。不要关闭 TLS 校验来绕过此问题。
 
-## 运行配置
+## 纯主板主力资金 Top20
+
+顶部「主力资金」进入 `#/fund-flow`，也可直接访问 `http://127.0.0.1:8000/#/fund-flow`。
+左右各取净流入 / 净流出前 20 名，红色表示资金流入、绿色表示流出；当日涨跌幅按自身正负独立着色。
+仅统计 `00/60` 非 ST、有成交且主力净额非零的股票，不沿用异动池的上市天数筛选。
+
+`GET /api/fund-flow/top20` 使用现有 Bearer 认证，O(1) 读取 Monitor 已聚合的内存结果，
+不采集行情，不进入每两秒的主 WebSocket 快照。有效候选的估算数见 `meta.estimated_count`，
+榜单内估算数见 `meta.ranked_estimated_count`；`snapshot_estimate` 是现有快照估算，非逐笔主力成交统计。
+金额单位为元，缺失行业、价格和涨跌幅保持 `null`，页面显示 `--`。
+
+以下为仅有两只有效股票时的接口结构示例（虚构数据；正式榜单每侧最多 20 条）：
+
+```json
+{
+  "meta": {
+    "mode": "live", "phase": "closed", "title_label": "收盘资金",
+    "trade_date": "2026-12-01", "as_of": "2026-12-01T15:00:00+08:00",
+    "revision": 1796108400000, "scope_label": "沪深主板（00/60，不含 ST）",
+    "estimated_count": 0, "eligible_count": 2, "ranked_estimated_count": 0,
+    "flow_note": null, "is_stale": false
+  },
+  "summary": {
+    "inflow_total": 1710000000, "outflow_total": -794000000,
+    "net_diff": 916000000, "dual_gross": 2504000000,
+    "inflow_share_pct": 68.3, "outflow_share_pct": 31.7
+  },
+  "inflow_top20": [{
+    "rank": 1, "code": "000063", "name": "中兴通讯", "industry": "通信设备",
+    "main_inflow": 1710000000, "change_pct": 0.65, "price": 20.13,
+    "amount": 5000000000, "bar_ratio": 1.0, "flow_source": "tencent_ff"
+  }],
+  "outflow_top20": [{
+    "rank": 1, "code": "000977", "name": "浪潮信息", "industry": "计算机设备",
+    "main_inflow": -794000000, "change_pct": 8.66, "price": 108.66,
+    "amount": 4000000000, "bar_ratio": 1.0, "flow_source": "tencent_ff"
+  }]
+}
+```
+
+实盘每轮成功采集后计算一次，最多每 60 秒写入 `fund_flow_cache.json`。
+既有收盘采集验证行情时间到达交易日 15:00 后，立即原子保存并冻结；磁盘失败保留内存并每 60 秒重试。
+同一文件保留最近收盘备份，次日盘中持久化不会覆盖该备份。盘前、周末、节假日及重启时可恢复最近已验证收盘。
+尚无有效收盘数据时保留真实截至时间并显示陈旧 / 待更新，绝不将 14:59 行情改标为 15:00。
+午休保留上午时间并暂停采集，页面继续轻量读取以等待午后恢复。
+页面 live / mock / waiting 每 5 秒读取；只有 revision 改变才替换数据，closed 自动停止轮询并保留手动刷新。
+若页面跨夜保持打开于 closed 状态，次日需手动刷新或重新进入页面。
+
+模拟验收（在项目根目录，前端已构建）：
+
+```powershell
+$env:MOCK_MODE = 'true'
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+若本机虚拟环境 SSL 加载异常，使用上方「本地运行」的系统 Python 替代启动命令，保留 `MOCK_MODE=true`。
+打开 `http://127.0.0.1:8000/#/fund-flow`，必要时在连接设置输入已配置的 `API_TOKEN`。
+确认双榜各 20 行、行业标签和模拟提示；等待约 10 秒观察金额与指针变化；
+查看浪潮信息的绿色资金净额与红色 `+8.66%`，以及中兴通讯小涨 / 沪电股份大涨的红色净流入样本。
+再检查手机宽度、返回盯盘、浏览器前进后退和刷新保留路由。模拟资金不读取或覆盖实盘资金缓存。
+
+自动验证：后端 `python -m unittest discover`；前端在 `frontend` 执行 `npm test` 与 `npm run build`。
+
+## 通用运行配置
 
 `.env.example` 是配置示例，应用本身不自动读取 `.env`。请通过服务管理器或 shell 设置环境变量。PowerShell 示例：
 

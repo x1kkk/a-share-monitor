@@ -30,6 +30,7 @@ from notifier import Notifier
 from pre_market import MarketCalendar, save_json
 from review import ReviewService
 from deviation import DeviationService
+from fund_flow import FundFlowService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s | %(message)s")
 # httpx request logs contain complete URLs, including a robot webhook's secret key.
@@ -68,6 +69,8 @@ class Monitor:
             engine.filters = filters
         self.snapshot.update(self.engines["live"].configuration())
         self.snapshot_store = SnapshotStore(self.watchlist_path.parent / 'market_snapshot.json')
+        self.fund_flow = FundFlowService(self.watchlist_path.parent / 'fund_flow_cache.json',
+                                         mock_mode=cfg.mock_mode)
         self.saved_snapshot = self.snapshot_store.load()
         self.snapshot_save_at = 0.0
         self.close_retry_at = 0.0
@@ -203,7 +206,36 @@ class Monitor:
                 result[key].append(item)
         return result
 
+    def capture_fund_flow(self, raw, now):
+        """Reuse the successful market batch, independently of monitor-pool filters."""
+        if self.cfg.mock_mode:
+            return self.fund_flow.update(raw, now)
+        target = close_target(now, self.calendar)
+        session = self.calendar.session(now)
+        if session not in {'closed', 'calendar_unavailable'}:
+            quotes = [q for q in raw if q.source_ts is None or
+                      datetime.fromtimestamp(q.source_ts, SHANGHAI).date() == now.date()]
+            if quotes:
+                return self.fund_flow.update(quotes, now)
+        elif target and target.hour == 15:
+            meta = self.fund_flow.read()['meta']
+            if meta['phase'] == 'closed' and meta['as_of'] == target.isoformat():
+                return self.fund_flow.read()
+            # The provider timestamp, not the wall clock, must prove a closing
+            # batch. Quiet stocks can have an earlier last-trade time that day.
+            quotes = [q for q in raw if q.source_ts is not None and
+                      datetime.fromtimestamp(q.source_ts, SHANGHAI).date() == target.date()]
+            newest = max((q.source_ts for q in quotes), default=0)
+            if target.timestamp() <= newest < target.timestamp() + 3600:
+                return self.fund_flow.update(quotes, target, phase='closed')
+        self.fund_flow.pause()
+        saved = self.fund_flow.read()
+        if target and target.hour == 15 and saved['meta'].get('trade_date') != target.date().isoformat():
+            self.fund_flow.mark_stale()
+
     async def show_closed(self, now):
+        self.capture_fund_flow(self.fetcher.last_raw, now)
+        self.fund_flow.retry_persist()
         target = close_target(now, self.calendar)
         complete = bool(target and self.saved_snapshot
                         and self.saved_snapshot.get('as_of') == target.isoformat()
@@ -212,6 +244,7 @@ class Monitor:
             self.close_retry_at = time.monotonic() + 60
             try:
                 raw = await self.fetcher.fetch_market()
+                self.capture_fund_flow(raw, now)
                 newest = max(q.source_ts or 0 for q in raw)
                 if newest < target.timestamp() or newest >= target.timestamp() + 3600:
                     raise ValueError('provider snapshot does not match the expected session close')
@@ -272,6 +305,7 @@ class Monitor:
                 if mode != self.mode:
                     self.engines["live"].clear_windows()
                     self.mode = mode
+                market_collected = False
                 try:
                     if mode == "blocked":
                         raise ValueError("calendar unavailable: live market filtering is blocked")
@@ -281,9 +315,13 @@ class Monitor:
                         if getattr(self, 'simulator', None) is None or self.simulator_day != now.date():
                             self.make_simulator(now)
                         quotes, books = self.simulator.step(now)
+                        self.capture_fund_flow(quotes, now)
+                        market_collected = True
                         source = self.simulator.source
                     else:
                         raw = await self.fetcher.fetch_market()
+                        self.capture_fund_flow(raw, datetime.now(SHANGHAI))
+                        market_collected = True
                         quotes = eligible(raw, self.calendar, now.date(), self.cfg, current_session=True)
                         # f124 is the stock's last change, not the package receipt
                         # time. Quiet/auction stocks must survive a successful fetch.
@@ -317,6 +355,8 @@ class Monitor:
                              sum(row["is_limit_up"] for row in result["leaders"]),
                              len(result["events"]), elapsed * 1000)
                 except (httpx.HTTPError, TimeoutError, ValueError) as exc:
+                    if not market_collected:
+                        self.fund_flow.mark_stale()
                     # Retain the last snapshot during brief reconnects; never feed cached quotes into the engine.
                     age = (time.monotonic() - self.last_success_clock
                            if self.last_success_clock is not None else None)
@@ -340,6 +380,7 @@ class Monitor:
             raise
         except Exception:
             log.exception("轮询任务意外退出")
+            self.fund_flow.mark_stale()
             self.broadcast({**self.snapshot, "status": "failed", "events": [], "error": "polling task exited"})
         finally:
             if self.calendar_task is not None:
@@ -406,6 +447,12 @@ async def snapshot(request: Request, authorization: str | None = Header(default=
 async def review_meta(request: Request, authorization: str | None = Header(default=None)):
     authorize(authorization)
     return request.app.state.monitor.review.meta()
+
+
+@app.get('/api/fund-flow/top20')
+async def fund_flow_top20(request: Request, authorization: str | None = Header(default=None)):
+    authorize(authorization)
+    return request.app.state.monitor.fund_flow.read(datetime.now(SHANGHAI))
 
 
 @app.get("/api/review/ladder")

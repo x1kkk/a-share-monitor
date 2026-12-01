@@ -478,14 +478,40 @@ class Simulator:
         self.base = {q.code: q for q in seeds}
         self.current = dict(self.base)
         self.tick = 0
-        codes = list(self.base)
+        # Separate actors keep the existing anomaly scenarios intact. All values
+        # are fictional, including when these real symbols occur in the seed pool.
+        stocks = [
+            ('000063', '中兴通讯'), ('002463', '沪电股份'), ('002230', '科大讯飞'),
+            ('002032', '苏泊尔'), ('601288', '农业银行'), ('603986', '兆易创新'),
+            ('002281', '光迅科技'), ('002916', '深南电路'), ('600570', '恒生电子'),
+            ('002242', '九阳股份'), ('601939', '建设银行'), ('600460', '士兰微'),
+            ('002050', '三花智控'), ('002236', '大华股份'), ('600588', '用友网络'),
+            ('603486', '科沃斯'), ('601988', '中国银行'), ('603501', '韦尔股份'),
+            ('002384', '东山精密'), ('600183', '生益科技'), ('000977', '浪潮信息'),
+            ('002938', '鹏鼎控股'), ('600845', '宝信软件'), ('002508', '老板电器'),
+            ('601328', '交通银行'), ('600584', '长电科技'), ('600487', '亨通光电'),
+            ('002049', '紫光国微'), ('600536', '中国软件'), ('603868', '飞科电器'),
+            ('600016', '民生银行'), ('603160', '汇顶科技'), ('000938', '紫光股份'),
+            ('002600', '领益智造'), ('002410', '广联达'), ('002705', '新宝股份'),
+            ('601658', '邮储银行'), ('600745', '闻泰科技'), ('600522', '中天科技'),
+            ('002371', '北方华创')]
+        industries = ('通信设备,元件,软件开发,小家电,银行,半导体,通信设备,元件,软件开发,小家电,'
+                      '银行,半导体,家电零部件,计算机设备,软件开发,小家电,银行,半导体,元件,元件,'
+                      '计算机设备,元件,软件开发,厨卫电器,银行,半导体,通信设备,半导体,软件开发,小家电,'
+                      '银行,半导体,IT服务,元件,软件开发,小家电,银行,半导体,通信设备,半导体').split(',')
+        self.fund_flow_actors = {}
+        for i, (code, name) in enumerate(stocks):
+            base = Quote(code, name, 20, 0, 1e6, 3e9, 2, 20, 1e10,
+                         date(2010, 1, 1), 0, 0, 0, industries[i], flow_source='mock')
+            self.fund_flow_actors[code] = i
+            self.base[code] = self.current[code] = base
+        codes = [c for c in self.base if c not in self.fund_flow_actors]
         self.cohort = self.rng.sample(codes, min(cfg.mock_cohort, len(codes)))
         self.sealed = set(self.cohort[:max(1, len(self.cohort) // 2)])
         remaining = sorted(c for c in codes if c not in self.cohort)
         self.plunging = set(remaining[:3])
         self.warm_plunging = set(remaining[3:6])
-        # Dedicated actors keep the support -> sweep -> rise timeline free from
-        # the first-phase fast-rise and limit-up demonstrations.
+        # Keep support -> sweep -> rise separate from the fund-flow actors.
         self.support_code = remaining[6] if len(remaining) > 6 else None
         self.smash_code = remaining[7] if len(remaining) > 7 else None
 
@@ -538,6 +564,12 @@ class Simulator:
                 price = max(round(price - base.pre_close * change, 2),
                             limit_price(base.pre_close, rate=-0.10) + 0.01)
                 flow -= 6e6 if smash else 2e6
+            if code in self.fund_flow_actors:
+                i = self.fund_flow_actors[code]
+                sign = 1 if i < 20 else -1
+                flow = sign * (5.2e8 - (i % 20) * 2e7) * (1 + .12 * math.sin(self.tick / 9 + i / 4))
+                pct = (8.66 if i == 20 else .65 if i == 0 else 9.3 if i == 1 else (i % 17) - 8)
+                price = round(base.pre_close * (1 + pct / 100), 4)
             # Afterwards hold steady: unsealed anomalies can turn gray and disappear.
             lots = 1200 if diving or code in stimulated else 100
             if sweep or smash:

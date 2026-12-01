@@ -15,6 +15,7 @@ from config import SHANGHAI, Settings
 from engine import Engine
 from fetcher import demo_seed
 from pre_market import MarketCalendar
+from sectors import SectorCache
 
 
 def calendar(today):
@@ -27,6 +28,7 @@ class ClosingChecks(unittest.IsolatedAsyncioTestCase):
     def test_sector_memberships_reach_engine_without_changing_quote_values(self):
         with tempfile.TemporaryDirectory() as directory:
             monitor = main.Monitor(None, Settings(), watchlist_path=Path(directory) / 'watchlist.json')
+            monitor.fetcher.sectors = SectorCache(Path(directory) / 'sectors.json')
             cache = monitor.fetcher.sectors
             cache.boards = {
                 'hangye_test': {'kind': 'industry', 'name': '银行', 'codes': ['600000']},
