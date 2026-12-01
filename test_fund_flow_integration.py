@@ -85,6 +85,28 @@ class FundFlowIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved['meta']['as_of'], self.now.isoformat())
         self.assertTrue(saved['meta']['is_stale'])
 
+    async def test_after_hours_provider_timestamp_uses_same_exchange_date(self):
+        close = self.now.replace(hour=15)
+        provider = self.now.replace(hour=16, minute=15)
+        quote = replace(self.quote, source_ts=provider.timestamp())
+        # An apparently future publication cannot prove a close at 15:01.
+        self.monitor.capture_fund_flow([quote], close + timedelta(minutes=1))
+        self.assertNotEqual(self.monitor.fund_flow.read()['meta']['phase'], 'closed')
+        self.monitor.capture_fund_flow([quote], provider + timedelta(hours=1))
+        saved = self.monitor.fund_flow.read()
+        self.assertEqual(saved['meta']['phase'], 'closed')
+        self.assertEqual(saved['meta']['as_of'], close.isoformat())
+        self.assertEqual(saved['meta']['source_as_of'], provider.isoformat())
+        recovered = main.Monitor(None, Settings(), watchlist_path=self.path)
+        self.assertEqual(recovered.fund_flow.read()['meta']['source_as_of'], provider.isoformat())
+        # A following day's quote must not be relabeled as the prior close.
+        recovered.calendar = self.monitor.calendar
+        recovered.fund_flow = main.FundFlowService(self.path.parent / 'cross-date-cache.json')
+        recovered.capture_fund_flow([replace(quote, source_ts=(provider + timedelta(days=1)).timestamp())],
+                                    provider + timedelta(hours=2))
+        self.assertIsNone(recovered.fund_flow.read()['meta']['as_of'])
+        self.assertNotEqual(recovered.fund_flow.read()['meta']['phase'], 'closed')
+
     async def test_live_collection_updates_fund_flow_before_pool_filter(self):
         self.monitor.initialize = AsyncMock()
         self.monitor.fetcher.fetch_market = AsyncMock(return_value=[self.quote])

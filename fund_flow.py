@@ -192,7 +192,7 @@ class FundFlowService:
         except OSError:
             log.exception('主力资金快照保存失败；保留内存结果，60秒后重试')
 
-    def update(self, quotes, now, *, phase='live', industries=None):
+    def update(self, quotes, now, *, phase='live', industries=None, source_as_of=None):
         if phase not in {'live', 'closed'}:
             raise ValueError('fund-flow phase must be live or closed')
         if phase == 'closed' and now.astimezone(SHANGHAI).strftime('%H:%M:%S') != '15:00:00':
@@ -206,6 +206,8 @@ class FundFlowService:
                 return self.snapshot
         current = build_top20(quotes, now, revision=self.next_revision(),
                               mode='mock' if self.mock_mode else 'live', phase=phase, industries=industries)
+        if source_as_of is not None:
+            current['meta']['source_as_of'] = source_as_of.astimezone(SHANGHAI).isoformat()
         if not current['inflow_top20'] and not current['outflow_top20']:
             return self.mark_stale(waiting=phase == 'closed')
         self.snapshot = current

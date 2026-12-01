@@ -226,8 +226,11 @@ class Monitor:
             quotes = [q for q in raw if q.source_ts is not None and
                       datetime.fromtimestamp(q.source_ts, SHANGHAI).date() == target.date()]
             newest = max((q.source_ts for q in quotes), default=0)
-            if target.timestamp() <= newest < target.timestamp() + 3600:
-                return self.fund_flow.update(quotes, target, phase='closed')
+            # Tencent republishes the same day's closing counters around 16:15.
+            # Bound by the exchange date and capture time, not an arbitrary hour.
+            if target.timestamp() <= newest <= now.timestamp() + 5:
+                return self.fund_flow.update(quotes, target, phase='closed',
+                                             source_as_of=datetime.fromtimestamp(newest, SHANGHAI))
         self.fund_flow.pause()
         saved = self.fund_flow.read()
         if target and target.hour == 15 and saved['meta'].get('trade_date') != target.date().isoformat():
