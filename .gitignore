@@ -23,4 +23,7 @@ market_calendar_cache.json
 monitor_filters.json
 sector_cache.json
 market_snapshot.json
+fund_flow_cache.json
 company_sectors.json
+review_cache/
+deviation_cache/
